@@ -1,0 +1,43 @@
+{
+  "name": "cz-osint-mcp",
+  "version": "1.0.0",
+  "description": "Production Czech Due Diligence & OSINT MCP Server (ARES, ISIR, ADIS DPH, Web Audit, Reputation)",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "cz-osint-mcp": "./dist/index.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "test:manual": "tsx tests/manual-test.ts"
+  },
+  "keywords": [
+    "mcp",
+    "osint",
+    "czech",
+    "ares",
+    "isir",
+    "adis",
+    "due-diligence"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "cheerio": "^1.2.0",
+    "dotenv": "^18.0.10",
+    "fast-xml-parser": "^5.12.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
