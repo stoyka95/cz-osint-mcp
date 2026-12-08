@@ -349,7 +349,12 @@ export async function checkPersonInsolvency(
       ? person.birthDate.trim()
       : undefined;
 
-  const cacheKey = `finance:isir:person:${jmeno.toLowerCase()}|${nazevOsoby.toLowerCase()}|${birthDate ?? ''}`;
+  const otherIcos = (person.otherCompanies ?? [])
+    .map((c) => c.ico.trim())
+    .filter((c) => /^\d{1,8}$/.test(c))
+    .slice(0, 3);
+
+  const cacheKey = `finance:isir:person:${jmeno.toLowerCase()}|${nazevOsoby.toLowerCase()}|${birthDate ?? ''}|${otherIcos.join(',')}`;
   const cached = sharedCache.get<{
     status: PersonInfo['insolvencyStatus'];
     records: FinancialRiskData['insolvencyRecords'];
@@ -373,13 +378,50 @@ export async function checkPersonInsolvency(
     `<vyhledatBezDiakritiky>T</vyhledatBezDiakritiky>` +
     `<maxRelevanceVysledku>${maxRelevance}</maxRelevanceVysledku>`;
 
-  const result = await queryIsirSoap(innerXml);
+  const [primaryResult, ...otherIcoResults] = await Promise.all([
+    queryIsirSoap(innerXml),
+    ...otherIcos.map((otherIco) => queryCompanyInsolvency(normalizeIco(otherIco))),
+  ]);
+
+  const allRecords: InsolvencyRecord[] = [];
+  const seenSpis = new Set<string>();
+  let hasActive = primaryResult.hasActive;
+  let hasHistorical = primaryResult.hasHistorical;
+  let allOk = primaryResult.ok;
+
+  for (const res of [primaryResult, ...otherIcoResults]) {
+    if (!res.ok) {
+      allOk = false;
+    }
+    if (res.hasActive) {
+      hasActive = true;
+    }
+    if (res.hasHistorical) {
+      hasHistorical = true;
+    }
+    for (const rec of res.records) {
+      const key = `${rec.spisovaZnacka}|${rec.url}`;
+      if (!seenSpis.has(key)) {
+        seenSpis.add(key);
+        allRecords.push(rec);
+      }
+    }
+  }
+
+  const status: PersonInfo['insolvencyStatus'] = hasActive
+    ? 'ACTIVE_INSOLVENCY'
+    : hasHistorical
+      ? 'HISTORICAL_INSOLVENCY'
+      : allOk
+        ? 'CLEAN'
+        : 'UNKNOWN';
+
   const output = {
-    status: result.status,
-    records: result.records,
+    status,
+    records: allRecords,
   };
 
-  if (result.ok) {
+  if (allOk) {
     sharedCache.set(cacheKey, output);
   }
 

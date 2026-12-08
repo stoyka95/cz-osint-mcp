@@ -7,11 +7,13 @@ describe('searchReputation', () => {
   const originalFetch = globalThis.fetch;
   const originalSearchApiKey = process.env.SEARCH_API_KEY;
   const originalSearchProvider = process.env.SEARCH_PROVIDER;
+  const originalDisableFallback = process.env.SEARCH_DISABLE_FALLBACK;
 
   beforeEach(() => {
     sharedCache.clear();
     delete process.env.SEARCH_API_KEY;
     delete process.env.SEARCH_PROVIDER;
+    delete process.env.SEARCH_DISABLE_FALLBACK;
   });
 
   afterEach(() => {
@@ -29,10 +31,17 @@ describe('searchReputation', () => {
       process.env.SEARCH_PROVIDER = originalSearchProvider;
     }
 
+    if (originalDisableFallback === undefined) {
+      delete process.env.SEARCH_DISABLE_FALLBACK;
+    } else {
+      process.env.SEARCH_DISABLE_FALLBACK = originalDisableFallback;
+    }
+
     sharedCache.clear();
   });
 
-  it('returns graceful message without HTTP calls when SEARCH_API_KEY is missing', async () => {
+  it('returns graceful message without HTTP calls when SEARCH_API_KEY is missing and fallback is disabled', async () => {
+    process.env.SEARCH_DISABLE_FALLBACK = 'true';
     let fetchCalled = false;
     globalThis.fetch = (async () => {
       fetchCalled = true;
@@ -82,7 +91,7 @@ describe('searchReputation', () => {
               {
                 title: 'Nezávislý blog o firmách',
                 link: 'https://blog.example.cz/clanek-o-firme/',
-                snippet: 'Článek zmiňuje firmu v kontextu trhu.',
+                snippet: 'Článek zmiňuje Ukázková Firma v kontextu trhu.',
               },
             ],
           }),
@@ -232,7 +241,7 @@ describe('searchReputation', () => {
           JSON.stringify({
             organic: [
               {
-                title: 'Heureka recenze obchodu',
+                title: 'Heureka recenze obchodu Test Eshop',
                 link: 'https://obchody.heureka.cz/test/recenze/',
                 snippet: 'Spatna zkusenost, obchod neplati vracene penize.',
               },

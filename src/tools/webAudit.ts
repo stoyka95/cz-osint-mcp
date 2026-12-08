@@ -17,6 +17,22 @@ const SKIP_DOMAINS = [
   'merk.cz',
   'rejstrik-firem.kurzy.cz',
   'podnikatel.cz',
+  'cylex.cz',
+  'edb.eu',
+  'edb.cz',
+  'doporucenefirmy.cz',
+  'nejremeslnici.cz',
+  'nejstav.cz',
+  'finmag.cz',
+  'chytryrejstrik.cz',
+  'epoptavka.cz',
+  'finance.cz',
+  'rejstrik.cz',
+  'obchodnirejstrik.cz',
+  'datove-schranky.info',
+  'firmy-net.cz',
+  'mapy.cz',
+  'mapy.com',
   'wikipedia.org',
   'linkedin.com',
   'facebook.com',
@@ -452,6 +468,14 @@ async function resolveTargetDomain(
     }
   }
 
+  const nameMatch = companyName.match(COMPANY_DOMAIN_REGEX);
+  if (nameMatch?.[1]) {
+    const extracted = normalizeDomain(nameMatch[1]);
+    if (extracted) {
+      return { domain: extracted, searchUsed: false };
+    }
+  }
+
   const searchConfigured = isSearchConfigured();
   if (searchConfigured && companyName.trim().length > 0) {
     const results = await webSearch(`${companyName.trim()} oficiální web`, 6);
@@ -460,14 +484,6 @@ async function resolveTargetDomain(
       if (candidate && !isSkippedDomain(candidate)) {
         return { domain: candidate, searchUsed: true };
       }
-    }
-  }
-
-  const nameMatch = companyName.match(COMPANY_DOMAIN_REGEX);
-  if (nameMatch?.[1]) {
-    const extracted = normalizeDomain(nameMatch[1]);
-    if (extracted) {
-      return { domain: extracted, searchUsed: searchConfigured };
     }
   }
 

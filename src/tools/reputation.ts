@@ -14,6 +14,11 @@ const REVIEW_PLATFORMS: ReadonlyArray<{ domain: string; label: string }> = [
   { domain: 'zbozi.cz', label: 'Zboží.cz' },
   { domain: 'jenprace.cz', label: 'JenPráce.cz' },
   { domain: 'refsite.info', label: 'Refsite.info' },
+  { domain: 'nejremeslnici.cz', label: 'NejŘemeslníci.cz' },
+  { domain: 'doporucenefirmy.cz', label: 'DoporučenéFirmy.cz' },
+  { domain: 'zivefirmy.cz', label: 'ŽivéFirmy.cz' },
+  { domain: 'nejstav.cz', label: 'NejStav.cz' },
+  { domain: 'epoptavka.cz', label: 'ePoptávka.cz' },
 ];
 
 const NEGATIVE_RISK_KEYWORDS: readonly string[] = [
@@ -210,6 +215,77 @@ export async function searchReputation(
       { title: string; url: string; keywords: Set<string> }
     >();
 
+function buildRelevanceTargets(
+  companyName: string,
+  ico: string,
+  personNames: string[]
+): { coreName: string; nameTokens: string[]; ico: string; personTargets: string[] } {
+  const strippedLegal = companyName
+    .replace(/\b(?:s\.?\s*r\.?\s*o\.?|a\.?\s*s\.?|v\.?\s*o\.?\s*s\.?|k\.?\s*s\.?|spol\.?\s*s\s*r\.?\s*o\.?|z\.?\s*s\.?)\b/gi, ' ')
+    .replace(/[.,()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const coreName = normalizeForMatch(strippedLegal || companyName);
+  const nameTokens = coreName
+    .split(' ')
+    .filter((token) => token.length >= 3);
+
+  const personTargets = personNames
+    .map((name) => normalizeForMatch(name))
+    .filter((name) => name.length >= 4);
+
+  return {
+    coreName,
+    nameTokens,
+    ico: ico.replace(/^0+/, '') || ico,
+    personTargets,
+  };
+}
+
+function isResultRelevant(
+  haystack: string,
+  targets: ReturnType<typeof buildRelevanceTargets>,
+  kind: 'reviews' | 'risk' | 'references' | 'person'
+): boolean {
+  const norm = normalizeForMatch(haystack);
+
+  if (targets.ico && targets.ico.length >= 6 && norm.includes(targets.ico)) {
+    return true;
+  }
+
+  if (targets.coreName.length >= 3 && norm.includes(targets.coreName)) {
+    return true;
+  }
+
+  if (targets.nameTokens.length >= 2) {
+    const matchedTokens = targets.nameTokens.filter((token) => norm.includes(token));
+    if (matchedTokens.length >= 2) {
+      return true;
+    }
+  } else if (targets.nameTokens.length === 1 && targets.nameTokens[0].length >= 4) {
+    if (norm.includes(targets.nameTokens[0])) {
+      return true;
+    }
+  }
+
+  if (kind === 'person' || targets.personTargets.length > 0) {
+    for (const person of targets.personTargets) {
+      if (norm.includes(person)) {
+        return true;
+      }
+      const parts = person.split(' ').filter((p) => p.length >= 3);
+      if (parts.length >= 2 && parts.every((p) => norm.includes(p))) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+    const relevanceTargets = buildRelevanceTargets(cleanCompanyName, cleanIco, cleanPersonNames);
+
     for (let i = 0; i < queryEntries.length; i++) {
       const outcome = settled[i];
       if (!outcome || outcome.status !== 'fulfilled') {
@@ -228,6 +304,10 @@ export async function searchReputation(
         const normUrl = normalizeUrl(url);
         const title = rawItem.title.trim();
         const snippet = rawItem.snippet.trim();
+
+        if (!isResultRelevant(`${title} ${snippet} ${url}`, relevanceTargets, kind)) {
+          continue;
+        }
 
         if (kind === 'reviews') {
           const platform = detectReviewPlatform(url);

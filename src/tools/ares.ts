@@ -21,6 +21,12 @@ const LEGAL_FORM_MAP: Record<string, string> = {
 
 interface AresAddress {
   textovaAdresa?: string;
+  kodAdresnihoMista?: number;
+  nazevUlice?: string;
+  cisloDomovni?: number;
+  cisloOrientacni?: number;
+  nazevObce?: string;
+  psc?: number;
 }
 
 interface AresSubjectResponse {
@@ -77,10 +83,33 @@ interface AresVrOrgan {
   clenoveOrganu?: AresVrMember[];
 }
 
+interface AresVrPodil {
+  datumZapisu?: string;
+  datumVymazu?: string;
+  velikostPodilu?: {
+    typObnos?: string;
+    hodnota?: string;
+  };
+}
+
+interface AresVrSpolecnik {
+  datumZapisu?: string;
+  datumVymazu?: string;
+  podil?: AresVrPodil[];
+  osoba?: AresVrMember;
+}
+
+interface AresVrSpolecniciGroup {
+  datumZapisu?: string;
+  datumVymazu?: string;
+  spolecnik?: AresVrSpolecnik[];
+}
+
 interface AresVrRecord {
   primarniZaznam?: boolean;
   stavSubjektu?: string;
   statutarniOrgany?: AresVrOrgan[];
+  spolecnici?: AresVrSpolecniciGroup[];
 }
 
 interface AresVrResponse {
@@ -159,13 +188,164 @@ function extractNaceActivities(data: AresSubjectResponse): string[] {
   return Array.from(unique);
 }
 
+interface TrackedPhysicalPerson {
+  person: PersonInfo;
+  addressCode?: number;
+}
+
+function normalizeAddressForCompare(address?: string): string {
+  if (!address) {
+    return '';
+  }
+  return stripDiacriticsLower(address)
+    .replace(/\s+/g, ' ')
+    .replace(/,\s*/g, ', ');
+}
+
+function extractAddressAnchor(address?: string): string {
+  const normalized = normalizeAddressForCompare(address);
+  if (!normalized) {
+    return '';
+  }
+  // Take first segment (street + house number, e.g. "radimovicka 1423/31")
+  const firstPart = normalized.split(',')[0]?.trim() ?? '';
+  return firstPart;
+}
+
+function isSamePersonAddress(
+  personAddress: string | undefined,
+  personAddressCode: number | undefined,
+  subjectAddress: AresAddress | undefined
+): boolean {
+  if (
+    personAddressCode !== undefined &&
+    subjectAddress?.kodAdresnihoMista !== undefined &&
+    personAddressCode === subjectAddress.kodAdresnihoMista
+  ) {
+    return true;
+  }
+
+  const subjectText = subjectAddress?.textovaAdresa;
+  if (!personAddress || !subjectText) {
+    return false;
+  }
+
+  const normPerson = normalizeAddressForCompare(personAddress);
+  const normSubject = normalizeAddressForCompare(subjectText);
+  if (normPerson === normSubject) {
+    return true;
+  }
+
+  const personAnchor = extractAddressAnchor(personAddress);
+  const subjectAnchor = extractAddressAnchor(subjectText);
+  if (personAnchor.length >= 6 && personAnchor === subjectAnchor) {
+    return true;
+  }
+
+  return false;
+}
+
+function formatShareRole(podily?: AresVrPodil[]): string {
+  const activePodil = (podily ?? []).find((p) => !p.datumVymazu);
+  const hodnota = activePodil?.velikostPodilu?.hodnota?.trim();
+  const typ = activePodil?.velikostPodilu?.typObnos?.trim().toUpperCase();
+  if (!hodnota) {
+    return 'Společník';
+  }
+  if (typ === 'PROCENTA') {
+    return `Společník (${hodnota} %)`;
+  }
+  return `Společník (podíl ${hodnota})`;
+}
+
+function extractPersonFromVrMember(clen: AresVrMember): {
+  name: string;
+  birthDate?: string;
+  address?: string;
+  addressCode?: number;
+  isPhysicalPerson: boolean;
+} {
+  if (clen.fyzickaOsoba) {
+    const fyz = clen.fyzickaOsoba;
+    const firstName = fyz.jmeno ? toCzechTitleCase(fyz.jmeno) : '';
+    const lastName = fyz.prijmeni ? toCzechTitleCase(fyz.prijmeni) : '';
+    let name = [firstName, lastName].filter(Boolean).join(' ').trim();
+
+    if (!name) {
+      name = [fyz.titulPred?.trim(), fyz.titulZa?.trim()].filter(Boolean).join(' ').trim();
+    }
+
+    return {
+      name,
+      birthDate: fyz.datumNarozeni?.trim() || undefined,
+      address: fyz.adresa?.textovaAdresa?.trim() || undefined,
+      addressCode: fyz.adresa?.kodAdresnihoMista,
+      isPhysicalPerson: true,
+    };
+  }
+
+  if (clen.pravnickaOsoba) {
+    const prav = clen.pravnickaOsoba;
+    return {
+      name: prav.obchodniJmeno?.trim() || '',
+      address: prav.adresa?.textovaAdresa?.trim() || undefined,
+      addressCode: prav.adresa?.kodAdresnihoMista,
+      isPhysicalPerson: false,
+    };
+  }
+
+  return { name: '', isPhysicalPerson: false };
+}
+
 function extractStatutoryBody(record: AresVrRecord | undefined): {
   statutoryBody: PersonInfo[];
-  physicalPersons: PersonInfo[];
+  physicalPersons: TrackedPhysicalPerson[];
 } {
   const statutoryBody: PersonInfo[] = [];
-  const physicalPersons: PersonInfo[] = [];
-  const seenMembers = new Set<string>();
+  const physicalPersons: TrackedPhysicalPerson[] = [];
+  const seenRoleKeys = new Set<string>();
+  const personByIdentity = new Map<string, PersonInfo>();
+
+  const registerMember = (clen: AresVrMember, role: string, mergeIntoExisting: boolean) => {
+    const extracted = extractPersonFromVrMember(clen);
+    if (!extracted.name) {
+      return;
+    }
+
+    const identityKey = `${extracted.name.toLocaleLowerCase('cs-CZ')}|${extracted.birthDate ?? ''}`;
+    if (mergeIntoExisting) {
+      const existing = personByIdentity.get(identityKey);
+      if (existing) {
+        const existingRoles = existing.role.split(',').map((r) => r.trim().toLocaleLowerCase('cs-CZ'));
+        if (!existingRoles.includes(role.toLocaleLowerCase('cs-CZ'))) {
+          existing.role = `${existing.role}, ${role}`;
+        }
+        return;
+      }
+    }
+
+    const dedupKey = `${extracted.name.toLocaleLowerCase('cs-CZ')}|${role.toLocaleLowerCase('cs-CZ')}`;
+    if (seenRoleKeys.has(dedupKey)) {
+      return;
+    }
+    seenRoleKeys.add(dedupKey);
+
+    const person: PersonInfo = {
+      name: extracted.name,
+      role,
+      ...(extracted.birthDate ? { birthDate: extracted.birthDate } : {}),
+      ...(extracted.address ? { address: extracted.address } : {}),
+      insolvencyStatus: 'UNKNOWN',
+    };
+
+    statutoryBody.push(person);
+    if (!personByIdentity.has(identityKey)) {
+      personByIdentity.set(identityKey, person);
+    }
+    if (extracted.isPhysicalPerson) {
+      physicalPersons.push({ person, addressCode: extracted.addressCode });
+    }
+  };
 
   for (const organ of record?.statutarniOrgany ?? []) {
     if (organ.datumVymazu) {
@@ -177,62 +357,28 @@ function extractStatutoryBody(record: AresVrRecord | undefined): {
         continue;
       }
 
-      let name = '';
-      let birthDate: string | undefined;
-      let address: string | undefined;
-      let isPhysicalPerson = false;
-
-      if (clen.fyzickaOsoba) {
-        const fyz = clen.fyzickaOsoba;
-        const firstName = fyz.jmeno ? toCzechTitleCase(fyz.jmeno) : '';
-        const lastName = fyz.prijmeni ? toCzechTitleCase(fyz.prijmeni) : '';
-        name = [firstName, lastName].filter(Boolean).join(' ').trim();
-
-        if (!name) {
-          const fallbackTitleName = [fyz.titulPred?.trim(), fyz.titulZa?.trim()]
-            .filter(Boolean)
-            .join(' ')
-            .trim();
-          name = fallbackTitleName;
-        }
-
-        birthDate = fyz.datumNarozeni?.trim() || undefined;
-        address = fyz.adresa?.textovaAdresa?.trim() || undefined;
-        isPhysicalPerson = true;
-      } else if (clen.pravnickaOsoba) {
-        const prav = clen.pravnickaOsoba;
-        name = prav.obchodniJmeno?.trim() || '';
-        address = prav.adresa?.textovaAdresa?.trim() || undefined;
-      }
-
-      if (!name) {
-        continue;
-      }
-
       const role =
         clen.clenstvi?.funkce?.nazev?.trim() ||
         clen.nazevAngazma?.trim() ||
         organ.nazevOrganu?.trim() ||
         'Člen statutárního orgánu';
 
-      const dedupKey = `${name.toLocaleLowerCase('cs-CZ')}|${role.toLocaleLowerCase('cs-CZ')}`;
-      if (seenMembers.has(dedupKey)) {
+      registerMember(clen, role, false);
+    }
+  }
+
+  for (const group of record?.spolecnici ?? []) {
+    if (group.datumVymazu) {
+      continue;
+    }
+
+    for (const spolecnik of group.spolecnik ?? []) {
+      if (spolecnik.datumVymazu || !spolecnik.osoba || spolecnik.osoba.datumVymazu) {
         continue;
       }
-      seenMembers.add(dedupKey);
 
-      const person: PersonInfo = {
-        name,
-        role,
-        ...(birthDate ? { birthDate } : {}),
-        ...(address ? { address } : {}),
-        insolvencyStatus: 'UNKNOWN',
-      };
-
-      statutoryBody.push(person);
-      if (isPhysicalPerson) {
-        physicalPersons.push(person);
-      }
+      const role = formatShareRole(spolecnik.podil);
+      registerMember(spolecnik.osoba, role, true);
     }
   }
 
@@ -240,24 +386,25 @@ function extractStatutoryBody(record: AresVrRecord | undefined): {
 }
 
 async function populateOtherCompanies(
-  physicalPersons: PersonInfo[],
+  physicalPersons: TrackedPhysicalPerson[],
   excludeIco: string
 ): Promise<void> {
-  const uniqueNames: string[] = [];
-  const seenNames = new Set<string>();
+  const uniquePersons: TrackedPhysicalPerson[] = [];
+  const seenKeys = new Set<string>();
 
-  for (const person of physicalPersons) {
-    if (!seenNames.has(person.name)) {
-      seenNames.add(person.name);
-      uniqueNames.push(person.name);
-      if (uniqueNames.length >= 5) {
+  for (const entry of physicalPersons) {
+    const key = `${entry.person.name}|${entry.person.address ?? ''}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      uniquePersons.push(entry);
+      if (uniquePersons.length >= 5) {
         break;
       }
     }
   }
 
   await Promise.all(
-    uniqueNames.map(async (personName) => {
+    uniquePersons.map(async ({ person, addressCode }) => {
       try {
         const searchRes = await fetchJson<AresSearchResponse>(
           `${ARES_BASE_URL}/ekonomicke-subjekty/vyhledat`,
@@ -267,13 +414,14 @@ async function populateOtherCompanies(
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
-              obchodniJmeno: personName,
-              pocet: 10,
+              obchodniJmeno: person.name,
+              pocet: 20,
             }),
           }
         );
 
-        const normalizedPersonName = stripDiacriticsLower(personName);
+        const normalizedPersonName = stripDiacriticsLower(person.name);
+        const hasKnownAddress = Boolean(person.address || addressCode !== undefined);
         const seenIcos = new Set<string>();
         const matches: Array<{ ico: string; name: string; role: string }> = [];
 
@@ -285,26 +433,36 @@ async function populateOtherCompanies(
             continue;
           }
 
-          if (stripDiacriticsLower(subName).includes(normalizedPersonName)) {
-            seenIcos.add(subIco);
-            matches.push({
-              ico: subIco,
-              name: subName,
-              role: 'Související subjekt (ARES shoda jména)',
-            });
+          if (!stripDiacriticsLower(subName).includes(normalizedPersonName)) {
+            continue;
           }
+
+          const addressVerified = isSamePersonAddress(person.address, addressCode, subjekt.sidlo);
+          if (hasKnownAddress && !addressVerified) {
+            continue;
+          }
+
+          seenIcos.add(subIco);
+          const statusSuffix = subjekt.datumZaniku ? ' (zaniklý)' : '';
+          matches.push({
+            ico: subIco,
+            name: subName,
+            role: addressVerified
+              ? `Ověřený související subjekt (shoda jména a adresy)${statusSuffix}`
+              : `Související subjekt (ARES shoda jména)${statusSuffix}`,
+          });
         }
 
         if (matches.length > 0) {
-          for (const person of physicalPersons) {
-            if (person.name === personName) {
-              person.otherCompanies = matches;
+          for (const target of physicalPersons) {
+            if (target.person.name === person.name && target.person.address === person.address) {
+              target.person.otherCompanies = matches;
             }
           }
         }
       } catch (error) {
         console.error(
-          `ARES: Nepodařilo se vyhledat související subjekty pro osobu "${personName}":`,
+          `ARES: Nepodařilo se vyhledat související subjekty pro osobu "${person.name}":`,
           error
         );
       }
@@ -331,7 +489,7 @@ export async function fetchAresData(ico: string): Promise<CompanyRegistryData> {
 
     let isActive = !basicData.datumZaniku;
     let statutoryBody: PersonInfo[] = [];
-    let physicalPersons: PersonInfo[] = [];
+    let physicalPersons: TrackedPhysicalPerson[] = [];
 
     try {
       const vrData = await fetchJson<AresVrResponse>(

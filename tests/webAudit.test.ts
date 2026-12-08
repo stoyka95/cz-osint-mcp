@@ -6,11 +6,13 @@ import { sharedCache } from '../src/utils/cache.js';
 const originalFetch = globalThis.fetch;
 const originalSearchApiKey = process.env.SEARCH_API_KEY;
 const originalSearchProvider = process.env.SEARCH_PROVIDER;
+const originalDisableFallback = process.env.SEARCH_DISABLE_FALLBACK;
 
 beforeEach(() => {
   sharedCache.clear();
   delete process.env.SEARCH_API_KEY;
   delete process.env.SEARCH_PROVIDER;
+  delete process.env.SEARCH_DISABLE_FALLBACK;
 });
 
 afterEach(() => {
@@ -24,6 +26,11 @@ afterEach(() => {
     delete process.env.SEARCH_PROVIDER;
   } else {
     process.env.SEARCH_PROVIDER = originalSearchProvider;
+  }
+  if (originalDisableFallback === undefined) {
+    delete process.env.SEARCH_DISABLE_FALLBACK;
+  } else {
+    process.env.SEARCH_DISABLE_FALLBACK = originalDisableFallback;
   }
   sharedCache.clear();
 });
@@ -152,7 +159,8 @@ describe('auditCompanyWeb', () => {
     });
   });
 
-  it('returns clean WebPresenceData without throwing when knownDomain and domain in name are missing and SEARCH_API_KEY is unset', async () => {
+  it('returns clean WebPresenceData without throwing when knownDomain and domain in name are missing and search fallback is disabled', async () => {
+    process.env.SEARCH_DISABLE_FALLBACK = 'true';
     let fetchCalled = false;
     globalThis.fetch = (async () => {
       fetchCalled = true;
